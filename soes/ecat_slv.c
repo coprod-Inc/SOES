@@ -90,6 +90,42 @@ uint32_t ESC_download_post_objecthandler (uint16_t index, uint8_t subindex, uint
    return 0;
 }
 
+/** Function to qualify the value an SDO download is about to write to one
+ * entry, before anything is written.
+ *
+ * Called once for a download of a single entry, and once for each entry a
+ * Complete Access download will write, after the pre-download handler has
+ * accepted the request. A non-zero return aborts the whole download: no entry
+ * of the request is written, and the abort handler runs. It is not called for
+ * a segmented download of a single entry, where the value does not fit in one
+ * mailbox.
+ *
+ * @param[in] index      = index of the entry about to be written
+ * @param[in] sub-index  = sub-index of the entry about to be written
+ * @param[in] data       = the value as received (little endian)
+ * @param[in] size       = size of the value in bytes
+ * @param[in] flags      = flags of the entry, with @c COMPLETE_ACCESS_FLAG set
+ *                         on a Complete Access download
+ * @return SDO abort code, or 0 on success
+ */
+uint32_t ESC_download_pre_entryhandler (uint16_t index,
+      uint8_t subindex,
+      const void * data,
+      size_t size,
+      uint16_t flags)
+{
+   if (ESCvar.pre_entry_download_hook != NULL)
+   {
+      return (ESCvar.pre_entry_download_hook) (index,
+            subindex,
+            data,
+            size,
+            flags);
+   }
+
+   return 0;
+}
+
 /** Hook called when an SDO download aborts before the post-download handler runs.
  *
  * @param[in] index      = index of the aborted SDO download
