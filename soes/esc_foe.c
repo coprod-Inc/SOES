@@ -358,6 +358,8 @@ static uint32_t FOE_send_ack ()
 #ifdef FOE_READ_SUPPORTED
 /** FoE read request handler. Starts with Initialize, Open and Sending one frame.
  * When first frame have been sent we will send data from Ack.
+ * A first frame shorter than a full one ends the file, as in FOE_ack: only the
+ * master's Ack of it is awaited, so no empty frame is left in the mailbox.
  * On error we will send FOE Abort.
  *
  */
@@ -388,8 +390,14 @@ static void FOE_read ()
        * Attempt to send the packet
        */
       res = FOE_send_data_packet ();
-      if (res <= ESC_FOE_DATA_SIZE)
+      if (res < ESC_FOE_DATA_SIZE)
       {
+         /* Shorter than a full frame: it was the last one. */
+         FOEvar.foestate = FOE_WAIT_FOR_FINAL_ACK;
+      }
+      else if (res == ESC_FOE_DATA_SIZE)
+      {
+         /* A full frame: more data, or an empty frame, follows. */
          FOEvar.foestate = FOE_WAIT_FOR_ACK;
       }
       else
