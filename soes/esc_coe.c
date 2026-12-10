@@ -40,7 +40,7 @@
        ((access & ATYPE_Wsafe) && (state == ESCsafeop)) || \
        ((access & ATYPE_Wop) && (state == ESCop)))
 
-typedef enum { UPLOAD, DOWNLOAD } load_t;
+typedef enum { UPLOAD, DOWNLOAD, DOWNLOAD_CHECK } load_t;
 
 /** Search for an object sub-index.
  *
@@ -531,8 +531,25 @@ static uint32_t complete_access_subindex_loop(const _objd *objd,
             /* download of RO objects shall be ignored */
             else if (WRITE_ACCESS(access, state))
             {
-               memcpy((objd + nsub)->data, &mbxdata[BITS2BYTES(size)],
-                     BITS2BYTES(bitlen));
+               if (load_type == DOWNLOAD_CHECK)
+               {
+                  /* offer the bytes DOWNLOAD will copy, nothing is written */
+                  uint32_t abort = ESC_download_pre_entryhandler (
+                        SDOobjects[nidx].index,
+                        (uint8_t)(objd + nsub)->subindex,
+                        &mbxdata[BITS2BYTES(size)],
+                        BITS2BYTES(bitlen),
+                        (objd + nsub)->flags | COMPLETE_ACCESS_FLAG);
+                  if (abort != 0)
+                  {
+                     return abort;
+                  }
+               }
+               else
+               {
+                  memcpy((objd + nsub)->data, &mbxdata[BITS2BYTES(size)],
+                        BITS2BYTES(bitlen));
+               }
             }
          }
       }
@@ -571,6 +588,31 @@ static uint32_t complete_access_subindex_loop(const _objd *objd,
    }
 
    return size;
+}
+
+/** Offer every entry a Complete Access download is about to write to the
+ * entry handler, without writing anything.
+ *
+ * @param[in] objd       = object description
+ * @param[in] nidx       = local array index of the object
+ * @param[in] nsub       = first sub-index of the download
+ * @param[in] mbxdata    = download data
+ * @param[in] max_bytes  = number of bytes received
+ * @return SDO abort code of the first entry refused, or 0 when all passed
+ */
+static uint32_t complete_access_download_check(const _objd *objd,
+                                               int32_t nidx,
+                                               int16_t nsub,
+                                               uint8_t *mbxdata,
+                                               uint32_t max_bytes)
+{
+   uint32_t result = complete_access_subindex_loop(objd, nidx, nsub, mbxdata,
+         DOWNLOAD_CHECK, max_bytes);
+
+   /* The loop returns the size in bits, or an abort code. An object is at
+    * most 0xffff bytes, and every abort code is far above that.
+    */
+   return (BITS2BYTES(result) > 0xffff) ? result : 0;
 }
 
 static void init_coesdo(_COEsdo *coesdo,
@@ -845,10 +887,24 @@ static void SDO_download (void)
                   size,
                   (objd + nsub)->flags
             );
+            bool segmented = (size > 4) &&
+                  (size > (coesdo->mbxheader.length - COE_HEADERSIZE));
+            if ((abort == 0) && !segmented)
+            {
+               /* the whole value is in this mailbox: qualify it before
+                * it is written
+                */
+               abort = ESC_download_pre_entryhandler (
+                     index,
+                     subindex,
+                     mbxdata,
+                     size,
+                     (objd + nsub)->flags
+               );
+            }
             if (abort == 0)
             {
-               if ((size > 4) &&
-                     (size > (coesdo->mbxheader.length - COE_HEADERSIZE)))
+               if (segmented)
                {
                   size = coesdo->mbxheader.length - COE_HEADERSIZE;
                   /* signal segmented transfer */
@@ -1005,6 +1061,14 @@ static void SDO_download_complete_access (void)
       else
       {
          ESCvar.segmented = 0;
+         /* qualify every entry before any of them is written */
+         abortcode = complete_access_download_check(objd, nidx, nsub,
+               (uint8_t *)mbxdata, bytes);
+         if (abortcode != 0)
+         {
+            set_state_idle (0, index, subindex, abortcode);
+            return;
+         }
          /* copy download data to subindexes */
          complete_access_subindex_loop(objd, nidx, nsub, (uint8_t *)mbxdata, DOWNLOAD, bytes);
 
@@ -1082,8 +1146,20 @@ static void SDO_downloadsegment (void)
                return;
             }
 
-            /* copy download data to subindexes */
             const _objd *objd = SDOobjects[nidx].objdesc;
+            /* qualify every entry before any of them is written */
+            uint32_t entry_abort = complete_access_download_check(objd, nidx,
+                  nsub, (uint8_t *)ESCvar.mbxdata, ESCvar.frags);
+            if (entry_abort != 0)
+            {
+               ESCvar.segmented = 0;
+               ESCvar.frags = 0;
+               ESCvar.fragsleft = 0;
+               set_state_idle (MBXout, ESCvar.index, ESCvar.subindex, entry_abort);
+               return;
+            }
+
+            /* copy download data to subindexes */
             complete_access_subindex_loop(objd,
                   nidx,
                   nsub,
