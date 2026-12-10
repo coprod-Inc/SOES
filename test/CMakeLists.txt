@@ -30,7 +30,7 @@ if (SOES_TESTS_SANITIZE)
   target_link_libraries (soes_under_test PUBLIC -fsanitize=address,undefined)
 endif ()
 
-foreach (name coe_download_hook)
+foreach (name coe_download_hook coe_object_visibility)
   add_executable (${name} ${name}.c)
   target_link_libraries (${name} soes_under_test)
   add_test (NAME ${name} COMMAND ${name})

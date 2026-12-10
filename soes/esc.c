@@ -1356,6 +1356,7 @@ void ESC_config (esc_cfg_t * cfg)
    ESCvar.post_object_download_hook = cfg->post_object_download_hook;
    ESCvar.abort_object_download_hook = cfg->abort_object_download_hook;
    ESCvar.pre_entry_download_hook = cfg->pre_entry_download_hook;
+   ESCvar.object_visible_hook = cfg->object_visible_hook;
    ESCvar.pre_object_upload_hook = cfg->pre_object_upload_hook;
    ESCvar.post_object_upload_hook = cfg->post_object_upload_hook;
    ESCvar.rxpdo_override = cfg->rxpdo_override;
