@@ -74,8 +74,11 @@ static uint32_t entry_hook (uint16_t index, uint8_t sub, const void * data, size
 }
 static uint32_t pre_hook (uint16_t i, uint8_t s, void * d, size_t z, uint16_t f)
 { (void)i; (void)s; (void)d; (void)z; (void)f; n_pre++; return 0; }
+/* What the post-download hook answers: 0, or an abort code for a download it refuses after
+ * looking at what was written (a relation between two entries, for example). */
+static uint32_t post_abort;
 static uint32_t post_hook (uint16_t i, uint8_t s, uint16_t f)
-{ (void)i; (void)s; (void)f; n_post++; return 0; }
+{ (void)i; (void)s; (void)f; n_post++; return post_abort; }
 static void abort_hook (uint16_t i, uint8_t s, uint16_t f)
 { (void)i; (void)s; (void)f; n_abort++; }
 
@@ -113,6 +116,28 @@ static uint32_t run (const uint8_t * frame, size_t len)
       }
    }
    return 0xFFFFFFFFu;
+}
+
+/* Answers queued by the last run(). */
+static int answers_queued (void)
+{
+   int n = 0;
+   for (int i = 1; i < MBXBUFFERS; i++)
+   {
+      if (MBXcontrol[i].state == MBXstate_outreq) n++;
+   }
+   return n;
+}
+
+/* Buffers the last run() claimed for an answer and then did not send. */
+static int buffers_left_claimed (void)
+{
+   int n = 0;
+   for (int i = 1; i < MBXBUFFERS; i++)
+   {
+      if (MBXcontrol[i].state == MBXstate_outclaim) n++;
+   }
+   return n;
 }
 
 static size_t build_download (uint8_t * frame, uint16_t index, uint8_t sub, bool ca,
@@ -331,6 +356,57 @@ int main (void)
    n = rec_image (img, 9000, 0, 9000, 9000);
    res = download (0x8000, 0, true, img, n);
    CHECK (res == 0); CHECK (rec.a == 9000 && rec.c == 9000 && rec.pre == 9000);
+
+   /* The post-download hook runs after the write, so the stack cannot keep the old values: a
+    * hook that refuses puts them back itself. What the stack owes it is the abort to the master,
+    * in place of the normal response. */
+   printf ("14 the post-download hook refuses a single entry, expedited\n");
+   post_abort = ABORT_MAX_VAL_LESS_THAN_MIN_VAL;
+   reset_counters ();
+   { uint16_t v = 321; res = download_expedited (0x2000, 0, &v, 2); }
+   CHECK (res == ABORT_MAX_VAL_LESS_THAN_MIN_VAL); CHECK (answers_queued () == 1);
+   CHECK (buffers_left_claimed () == 0);
+   CHECK (n_pre == 1); CHECK (n_post == 1); CHECK (var_2000 == 321);
+   /* The abort hook is not called on this path: the post hook is the last one to run. */
+   CHECK (n_abort == 0);
+
+   printf ("15 the post-download hook refuses a single entry, normal transfer\n");
+   reset_counters ();
+   { uint16_t v = 322; res = download (0x2000, 0, false, &v, 2); }
+   CHECK (res == ABORT_MAX_VAL_LESS_THAN_MIN_VAL); CHECK (answers_queued () == 1);
+   CHECK (n_post == 1); CHECK (n_abort == 0); CHECK (var_2000 == 322);
+
+   printf ("16 the post-download hook refuses a complete access\n");
+   reset_counters ();
+   n = rec_image (img, 50, 0, 70, 8);
+   res = download (0x8000, 0, true, img, n);
+   CHECK (res == ABORT_MAX_VAL_LESS_THAN_MIN_VAL); CHECK (answers_queued () == 1);
+   CHECK (buffers_left_claimed () == 0);
+   CHECK (n_pre == 1); CHECK (n_post == 1); CHECK (rec.a == 50 && rec.c == 70 && rec.pre == 8);
+   /* Here the abort hook follows the post hook. */
+   CHECK (n_abort == 1);
+
+   printf ("17 the post-download hook refuses a segmented complete access\n");
+   reset_counters ();
+   img[0] = BIG_N; img[1] = 0;
+   for (int i = 0; i < BIG_N; i++) put32 (img + 2 + 4 * i, (uint32_t)(400 + i));
+   n = 2 + 4 * BIG_N;
+   res = download_big (img, n);
+   CHECK (res == ABORT_MAX_VAL_LESS_THAN_MIN_VAL); CHECK (answers_queued () == 1);
+   CHECK (buffers_left_claimed () == 0);
+   CHECK (n_pre == 1); CHECK (n_post == 1); CHECK (n_abort == 1);
+   CHECK (big.v[0] == 400 && big.v[BIG_N - 1] == (uint32_t)(400 + BIG_N - 1));
+   CHECK (ESCvar.segmented == 0); CHECK (ESCvar.frags == 0); CHECK (ESCvar.fragsleft == 0);
+
+   printf ("18 the next download is accepted again\n");
+   post_abort = 0;
+   reset_counters ();
+   { uint16_t v = 323; res = download_expedited (0x2000, 0, &v, 2); }
+   CHECK (res == 0); CHECK (answers_queued () == 1); CHECK (var_2000 == 323);
+   CHECK (n_post == 1); CHECK (n_abort == 0);
+   reset_counters ();
+   res = download_big (img, n);
+   CHECK (res == 0); CHECK (n_post == 1); CHECK (n_abort == 0);
 
    printf ("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
    return failures ? 1 : 0;
