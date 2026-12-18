@@ -75,7 +75,43 @@ int16_t SDO_findsubindex (int32_t nidx, uint8_t subindex)
    return n;
 }
 
+/** Tell if an object of the Object List is part of the object dictionary.
+ *
+ * The Object List is a constant table. An application whose dictionary
+ * depends on its configuration lists every object it can have and sets
+ * object_visible_hook in the configuration to hide the ones that do not
+ * exist at the moment. A hidden object does not exist for the master: it is
+ * left out of the OD list, and an upload, download, description request or
+ * PDO mapping naming it is answered as for an index that is not in the
+ * Object List.
+ *
+ * The hook gets the row of the Object List and returns non-zero if the
+ * object exists. Without a hook every object exists. The Object List may
+ * hold several rows with the same index, following each other, as long as
+ * the hook shows at most one of them at a time.
+ *
+ * The answer for an object may change in INIT and PREOP only. The process
+ * data mappings are resolved on the way to SAFEOP and keep pointing at the
+ * objects they found, so an object must not be hidden or shown in SAFEOP or
+ * OP. The hook must not be used to change the answer for an object while a
+ * segmented transfer of that object is running.
+ *
+ * Hidden objects still get their default values in COE_initDefaultValues().
+ *
+ * @param[in] obj   = row of the Object List
+ * @return 1 if the object exists, 0 if it is hidden.
+ */
+static int object_visible (const _objectlist * obj)
+{
+   if (ESCvar.object_visible_hook == NULL)
+   {
+      return 1;
+   }
+   return (ESCvar.object_visible_hook (obj) != 0);
+}
+
 /** Search for an object index matching the wanted value in the Object List.
+ * Objects hidden by object_visible_hook are not found.
  *
  * @param[in] index   = value on index of object we want to locate
  * @return local array index if we succeed, -1 if we didn't find the index.
@@ -87,11 +123,16 @@ int32_t SDO_findobject (uint16_t index)
    {
       n++;
    }
-   if (SDOobjects[n].index != index)
+   /* 0xffff ends the Object List and is not an object */
+   while ((SDOobjects[n].index == index) && (index != 0xffff))
    {
-      return -1;
+      if (object_visible (&SDOobjects[n]))
+      {
+         return n;
+      }
+      n++;
    }
-   return n;
+   return -1;
 }
 
 /**
@@ -1137,12 +1178,15 @@ static void SDO_downloadsegment (void)
             }
 
             nidx = SDO_findobject(ESCvar.index);
-            nsub = SDO_findsubindex (nidx, ESCvar.subindex);
+            nsub = (nidx < 0) ? -1 : SDO_findsubindex (nidx, ESCvar.subindex);
 
             if ((nidx < 0) || (nsub < 0))
             {
-               ESC_abort_object_download_handler (ESCvar.index, ESCvar.subindex, ESCvar.flags);
-               set_state_idle (0, ESCvar.index, ESCvar.subindex, ABORT_NOOBJECT);
+               /* the object is no longer there: end the transfer */
+               ESCvar.segmented = 0;
+               ESCvar.frags = 0;
+               ESCvar.fragsleft = 0;
+               set_state_idle (MBXout, ESCvar.index, ESCvar.subindex, ABORT_NOOBJECT);
                return;
             }
 
@@ -1230,6 +1274,58 @@ static void SDO_infoerror (uint32_t abortcode)
 
 #define ODLISTSIZE  ((uint32_t)(ESC_MBX1_sml - ESC_MBXHSIZE - sizeof(_COEh) - sizeof(_INFOh) - 2U) & 0xfffe)
 
+/** Count the objects of the Object List that are part of the object
+ * dictionary.
+ *
+ * @return number of objects not hidden by object_visible_hook
+ */
+static uint16_t odlist_count (void)
+{
+   uint16_t entries = 0;
+   int32_t n;
+
+   for (n = 0; SDOobjects[n].index != 0xffff; n++)
+   {
+      if (object_visible (&SDOobjects[n]))
+      {
+         entries++;
+      }
+   }
+   return entries;
+}
+
+/** Write the indexes of a part of the object dictionary to an OD list
+ * response. Objects hidden by object_visible_hook are neither written nor
+ * counted.
+ *
+ * @param[out] p     = where to write the indexes
+ * @param[in] skip   = number of objects already sent in earlier fragments
+ * @param[in] max    = max number of indexes to write
+ * @return number of indexes written
+ */
+static uint16_t odlist_copy (uint16_t * p, uint16_t skip, uint16_t max)
+{
+   uint16_t written = 0;
+   int32_t n;
+
+   for (n = 0; (SDOobjects[n].index != 0xffff) && (written < max); n++)
+   {
+      if (!object_visible (&SDOobjects[n]))
+      {
+         continue;
+      }
+      if (skip > 0)
+      {
+         skip--;
+         continue;
+      }
+      *p = htoes (SDOobjects[n].index);
+      p++;
+      written++;
+   }
+   return written;
+}
+
 /** Function for handling incoming requested SDO Get OD List, validating the
  * request and sending an response. On error an SDO Info Error will be sent.
  */
@@ -1237,18 +1333,20 @@ static void SDO_getodlist (void)
 {
    uint32_t frags;
    uint8_t MBXout = 0;
-   uint16_t entries = 0;
-   uint16_t i, n;
+   uint16_t entries;
+   uint16_t n;
    uint16_t *p;
    _COEobjdesc *coel, *coer;
 
-   while (SDOobjects[entries].index != 0xffff)
-   {
-      entries++;
-   }
+   entries = odlist_count ();
    ESCvar.entries = entries;
    frags = ((uint32_t)(entries << 1) + ODLISTSIZE - 1U);
    frags /= ODLISTSIZE;
+   if (frags == 0)
+   {
+      /* every object is hidden: the list is one fragment without indexes */
+      frags = 1;
+   }
    coer = (_COEobjdesc *) &MBX[0];
    /* check for unsupported opcodes */
    if (etohs (coer->index) > 0x01)
@@ -1312,11 +1410,7 @@ static void SDO_getodlist (void)
          coel->index = htoes (0x01);
 
          p = &(coel->datatype);
-         for (i = 0; i < n; i++)
-         {
-            *p = htoes (SDOobjects[i].index);
-            p++;
-         }
+         n = odlist_copy (p, 0, n);
 
          coel->mbxheader.length = htoes (0x08 + (n << 1));
       }
@@ -1329,7 +1423,7 @@ static void SDO_getodlist (void)
 static void SDO_getodlistcont (void)
 {
    uint8_t MBXout;
-   uint16_t i, n, s;
+   uint16_t n, s;
    uint16_t *p;
    _COEobjdesc *coel;
 
@@ -1341,30 +1435,27 @@ static void SDO_getodlistcont (void)
       coel->coeheader.numberservice =
          htoes (COE_SDOINFORMATION << 12);
       coel->infoheader.opcode = COE_GETODLISTRESPONSE;
+      /* number of objects sent in the fragments before this one */
       s = (uint16_t)((ESCvar.frags - ESCvar.fragsleft) * (ODLISTSIZE >> 1));
+      /* a fragment never carries more than this, whatever is left */
+      n = (uint16_t)(ODLISTSIZE >> 1);
       if (ESCvar.fragsleft > 1)
       {
          coel->infoheader.incomplete = 1;
-         n = (uint16_t)(s + (ODLISTSIZE >> 1));
       }
       else
       {
          coel->infoheader.incomplete = 0;
          MBXcontrol[0].state = MBXstate_idle;
          ESCvar.xoe = 0;
-         n = ESCvar.entries;
       }
       coel->infoheader.reserved = 0x00;
       ESCvar.fragsleft--;
       coel->infoheader.fragmentsleft = htoes ((uint16_t)ESCvar.fragsleft);
       /* pointer 2 bytes back to exclude index */
       p = &(coel->index);
-      for (i = s; i < n; i++)
-      {
-         *p = htoes (SDOobjects[i].index);
-         p++;
-      }
-      coel->mbxheader.length = htoes (0x06 + ((n - s) << 1));
+      n = odlist_copy (p, s, n);
+      coel->mbxheader.length = htoes (0x06 + (n << 1));
       MBXcontrol[MBXout].state = MBXstate_outreq;
    }
 }

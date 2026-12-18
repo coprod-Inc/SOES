@@ -337,6 +337,7 @@ typedef struct esc_cfg
          const void * data,
          size_t size,
          uint16_t flags);
+   int (*object_visible_hook) (const _objectlist * obj);
    uint32_t (*pre_object_upload_hook) (uint16_t index,
          uint8_t subindex,
          void * data,
@@ -470,6 +471,7 @@ typedef struct
          const void * data,
          size_t size,
          uint16_t flags);
+   int (*object_visible_hook) (const _objectlist * obj);
    uint32_t (*pre_object_upload_hook) (uint16_t index,
          uint8_t subindex,
          void * data,
