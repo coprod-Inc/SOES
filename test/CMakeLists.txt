@@ -1,4 +1,4 @@
-# Host tests of the CoE part of the stack. They build the stack sources for the
+# Host tests of the CoE and mailbox parts of the stack. They build the stack sources for the
 # host, with the options in this folder, and need no hardware.
 #
 #   cmake -S test -B <build dir>
@@ -30,7 +30,7 @@ if (SOES_TESTS_SANITIZE)
   target_link_libraries (soes_under_test PUBLIC -fsanitize=address,undefined)
 endif ()
 
-foreach (name coe_download_hook coe_object_visibility)
+foreach (name coe_download_hook coe_object_visibility mailbox_repeat)
   add_executable (${name} ${name}.c)
   target_link_libraries (${name} soes_under_test)
   add_test (NAME ${name} COMMAND ${name})
