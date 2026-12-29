@@ -131,14 +131,22 @@ uint32_t ESC_ALeventread (void)
 }
 
 /** Read SM Activate register 0x806(+ offset to SyncManager n) to acknowledge a
- * Sync Manager event Bit 3 in ALevent. The result is not used.
+ * Sync Manager event Bit 3 in ALevent. The result is saved in global variable
+ * ESCvar.SM[n]: it holds the master's repeat request, and the event that told of
+ * it is gone once the register is read.
  *
  * @param[in] n   = Read Sync Manager no. n
  */
 void ESC_SMack (uint8_t n)
 {
-   uint8_t dummy;
-   ESC_read ((uint16_t)(ESCREG_SM0ACTIVATE + (n << 3)), &dummy, 1);
+   uint8_t activate;
+   ESC_read ((uint16_t)(ESCREG_SM0ACTIVATE + (n << 3)), &activate, 1);
+   if (n < sizeof (ESCvar.SM) / sizeof (ESCvar.SM[0]))
+   {
+      _ESCsm2 *sm;
+      sm = (_ESCsm2 *)&ESCvar.SM[n];
+      sm->ActESC = activate;
+   }
 }
 
 /** Read SM Status register 0x805(+ offset to SyncManager n) and save the
